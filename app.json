@@ -1,0 +1,41 @@
+{
+  "expo": {
+    "name": "محاسبة",
+    "slug": "muhasaba",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "scheme": "muhasaba",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#1F6B52"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.muhasaba.app"
+    },
+    "android": {
+      "package": "com.muhasaba.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#1F6B52",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      }
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-notifications",
+        {
+          "color": "#1F6B52"
+        }
+      ]
+    ]
+  }
+}
