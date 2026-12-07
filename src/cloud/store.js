@@ -122,8 +122,12 @@ export const useCloud = create((set, get) => ({
     const e = String(email || '').trim().toLowerCase();
     const ok = await get().run(async () => {
       if (!/^\S+@\S+\.\S+$/.test(e)) throw Object.assign(new Error('invalid_email'), { __code: 'invalid_email' });
-      await getApi().sendOtp(e);
-      set({ codeSentTo: e });
+      try {
+        await getApi().sendOtp(e);
+      } finally {
+        // ننتقل لشاشة الرابط دائمًا (حتى عند فشل الإرسال) ليتمكن المستخدم من لصق رابط وصل سابقًا
+        set({ codeSentTo: e });
+      }
       return true;
     });
     return !!ok;
