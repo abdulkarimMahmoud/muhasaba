@@ -1,6 +1,7 @@
 // حالة الحساب والرفيق (في الذاكرة). بيانات المستخدم نفسها تبقى في store.js المحلي أولًا.
 import { create } from 'zustand';
 import { AppState, Linking } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useStore } from '../store';
 import { CLOUD_MODE } from './config';
 import { createDemoApi } from './demoApi';
@@ -24,6 +25,22 @@ const AUTOSYNC_MS = 3000;
 let lastHash = null; // بصمة آخر بيانات رُفعت
 let timer = null;
 let started = false;
+let lastPushAt = null; // وقت آخر رفع ناجح للسحابة من هذا الجهاز (يُحفظ محليًا)
+const META_KEY = 'muhasaba-cloud-meta-v1';
+
+async function loadMeta() {
+  try {
+    const raw = await AsyncStorage.getItem(META_KEY);
+    if (raw) lastPushAt = JSON.parse(raw).lastPushAt || null;
+  } catch {
+    /* تجاهل */
+  }
+}
+
+function saveLastPushAt(iso) {
+  lastPushAt = iso;
+  AsyncStorage.setItem(META_KEY, JSON.stringify({ lastPushAt: iso })).catch(() => {});
+}
 let linkSub = null; // مستمع روابط الدخول العميقة
 
 /** يحلّل رابطًا قادمًا من البريد؛ يتفادى تحميل عميل supabase إن لم يكن الرابط رابط دخول */
@@ -94,9 +111,11 @@ export const useCloud = create((set, get) => ({
       if (st === 'active' && get().status === 'signedIn') get().refreshCompanion();
     });
     useStore.subscribe(() => get().scheduleSync());
+    await loadMeta();
     try {
       const s = await a.getSession();
-      if (s) await get().afterSignIn(s);
+      // جلسة محفوظة = فتح عادي للتطبيق (ليس دخولًا جديدًا): لا سؤال استرجاع/رفع
+      if (s) await get().afterSignIn(s, { auto: true });
       else set({ status: 'signedOut' });
     } catch {
       set({ status: 'signedOut' });
@@ -156,7 +175,13 @@ export const useCloud = create((set, get) => ({
     return !!ok;
   },
 
-  async afterSignIn(session) {
+  /**
+   * بعد التحقق من الهوية.
+   * auto=true: استعادة جلسة محفوظة عند فتح التطبيق — لا نسأل "أيهما تريد أن يبقى؟"
+   *            بل نتبع قاعدة عليا بسيطة: أحدث نسخة هي التي تفوز.
+   * auto=false: دخول جديد صريح (رابط/رمز) — يظهر السؤال عند وجود بيانات عند الطرفين.
+   */
+  async afterSignIn(session, { auto = false } = {}) {
     const a = getApi();
     const local = useStore.getState();
     let profile = await a.fetchProfile(session.userId);
@@ -175,7 +200,21 @@ export const useCloud = create((set, get) => ({
     } else if (plan === 'upload') {
       await get().syncNow({ silent: true });
     } else if (plan === 'ask') {
-      set({ pendingChoice: { updatedAt: backup.updatedAt, data: backup.data } });
+      if (auto) {
+        // فتح عادي على نفس الجهاز: لا نسأل إطلاقًا.
+        // استرجع فقط إن كانت السحابة تغيّرت بعد آخر رفع من هذا الجهاز (جهاز آخر أحدث).
+        const cloudChangedSinceMyPush = backup.updatedAt && (!lastPushAt || backup.updatedAt > lastPushAt);
+        if (cloudChangedSinceMyPush && lastPushAt) {
+          const r = useStore.getState().importData(JSON.stringify(backup.data));
+          if (r.ok) lastHash = hashString(useStore.getState().exportData());
+        } else {
+          // هذا الجهاز هو مصدر الحقيقة: نرفع بصمت
+          lastHash = null;
+          await get().syncNow({ silent: true });
+        }
+      } else {
+        set({ pendingChoice: { updatedAt: backup.updatedAt, data: backup.data } });
+      }
     }
     if (!get().pendingChoice) await get().refreshCompanion();
   },
@@ -220,6 +259,7 @@ export const useCloud = create((set, get) => ({
       }
       await a.pushBackup(session.userId, JSON.parse(text));
       await a.pushDailyScores(session.userId, dailyRows());
+      saveLastPushAt(new Date().toISOString());
       lastHash = hash;
       set({ lastSyncAt: new Date().toISOString() });
       if (!auto) await get().refreshCompanion();

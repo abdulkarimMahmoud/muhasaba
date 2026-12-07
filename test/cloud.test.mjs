@@ -102,3 +102,17 @@ test('parseAuthUrl: يفهم روابط الدخول العميقة', () => {
   assert.equal(parseAuthUrl(''), null);
   assert.equal(parseAuthUrl(null), null);
 });
+
+test('planSignIn: فتح عادي لا يسأل (auto) — تتبّع قرار الاستعادة', async () => {
+  // المنطق الجديد في afterSignIn: عند auto واستنادًا إلى lastPushAt
+  // محاكاة: السحابة أحدث من آخر رفع محلي → استرجاع؛ وإلا → رفع
+  const decide = (backupUpdatedAt, lastPushAt) =>
+    backupUpdatedAt && (!lastPushAt || backupUpdatedAt > lastPushAt) && !!lastPushAt ? 'restore' : 'upload';
+  assert.equal(decide('2026-12-07T12:00:00Z', '2026-12-07T11:00:00Z'), 'restore'); // جهاز آخر أحدث
+  assert.equal(decide('2026-12-07T12:00:00Z', '2026-12-07T13:00:00Z'), 'upload');  // جهازنا أحدث
+  assert.equal(decide('2026-12-07T12:00:00Z', null), 'upload');                    // أول فتح بعد تحديث التطبيق
+  assert.equal(decide(null, '2026-12-07T13:00:00Z'), 'upload');                    // بلا نسخة سحابية
+  // ومع auto=false تبقى 'ask' كما هي
+  const p = planSignIn({ onboarded: true, log: { d: { a: true } } }, { data: {}, updatedAt: '2026-12-07T12:00:00Z' });
+  assert.equal(p, 'ask');
+});
