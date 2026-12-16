@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { buildDailyRows, summarizeCompanion, planSignIn, hashString, hasProgress } from '../src/cloud/sync.js';
 import { createDemoApi } from '../src/cloud/demoApi.js';
 import { errorCode, arabicError } from '../src/cloud/errors.js';
-import { parseAuthUrl } from '../src/cloud/api.js';
+import { parseAuthUrl, parseInviteUrl } from '../src/cloud/api.js';
 import { addDays } from '../src/lib/dates.js';
 
 const TODAY = '2026-12-05'; // السبت
@@ -118,6 +118,13 @@ test('groups: 25+ members are possible, cheers are scoped, and practice needs un
   assert.equal((await api.fetchGroupCheers(group.id))[0].message, 'أحسنت!');
   await assert.rejects(() => api.sendGroupCheer(group.id, 'outside-user', 'أحسنت!'), /not_group_member/);
   assert.deepEqual(view.members.map((m) => m.id).sort(), [one.userId, two.userId, three.userId].sort());
+});
+
+test('parseInviteUrl: يقرأ روابط الدعوة ويرفض الروابط غير الصالحة', () => {
+  assert.equal(parseInviteUrl('muhasaba://join?code=abcd2345'), 'ABCD2345');
+  assert.equal(parseInviteUrl('muhasaba://join?code=ABC234'), 'ABC234');
+  assert.equal(parseInviteUrl('https://example.com/join?code=ABCD2345'), null);
+  assert.equal(parseInviteUrl('muhasaba://join?code=bad!'), null);
 });
 
 test('parseAuthUrl: يفهم روابط الدخول العميقة', () => {

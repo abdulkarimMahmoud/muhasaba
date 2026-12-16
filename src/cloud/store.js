@@ -1,6 +1,7 @@
 // حالة الحساب والرفيق (في الذاكرة). بيانات المستخدم نفسها تبقى في store.js المحلي أولًا.
 import { create } from 'zustand';
-import { AppState, Linking } from 'react-native';
+import { AppState, Linking, Platform } from 'react-native';
+import * as WebBrowser from 'expo-web-browser';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useStore } from '../store';
 import { CLOUD_MODE } from './config';
@@ -26,6 +27,7 @@ let lastHash = null; // بصمة آخر بيانات رُفعت
 let timer = null;
 let started = false;
 let lastPushAt = null; // وقت آخر رفع ناجح للسحابة من هذا الجهاز (يُحفظ محليًا)
+let pendingInviteCode = null; // يُحتفظ بدعوة المجموعة حتى تكتمل المصادقة
 const META_KEY = 'muhasaba-cloud-meta-v1';
 
 async function loadMeta() {
@@ -129,7 +131,16 @@ export const useCloud = create((set, get) => ({
     });
     // الدخول من رابط البريد: عند فتح التطبيق من الرابط أو عودته للواجهة
     const handleUrl = (url) => {
-      if (url && get().status !== 'signedIn' && isAuthLink(url)) get().signInWithLink(String(url));
+      if (!url) return;
+      const inviteCode = require('./api').parseInviteUrl(String(url));
+      if (inviteCode) {
+        if (get().status === 'signedIn') {
+          pendingInviteCode = null;
+          get().joinGroup(inviteCode);
+        } else pendingInviteCode = inviteCode;
+        return;
+      }
+      if (get().status !== 'signedIn' && isAuthLink(url)) get().signInWithLink(String(url));
     };
     Linking.getInitialURL()
       .then((u) => handleUrl(u))
@@ -205,6 +216,24 @@ export const useCloud = create((set, get) => ({
 
   backToEmail: () => set({ codeSentTo: null, error: null }),
 
+  /** بدء OAuth مع Google داخل جلسة المتصفح الآمنة ثم استبدال رمز العودة بجلسة Supabase. */
+  async signInWithGoogle() {
+    const ok = await get().run(async () => {
+      const redirectTo = Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.origin : 'muhasaba://login';
+      const url = await getApi().googleOAuthUrl(redirectTo);
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.location.assign(url);
+        return true;
+      }
+      const result = await WebBrowser.openAuthSessionAsync(url, 'muhasaba://login');
+      if (result.type !== 'success' || !result.url) return false;
+      const session = await getApi().redeemAuthUrl(result.url);
+      await get().afterSignIn(session);
+      return true;
+    });
+    return !!ok;
+  },
+
   /** دخول عبر رابط البريد: يُفتح التلقائيًا، أو يلصقه المستخدم يدويًا */
   async signInWithLink(url) {
     const ok = await get().run(async () => {
@@ -254,6 +283,16 @@ export const useCloud = create((set, get) => ({
         }
       } else {
         set({ pendingChoice: { updatedAt: backup.updatedAt, data: backup.data } });
+      }
+    }
+    if (pendingInviteCode) {
+      const inviteCode = pendingInviteCode;
+      pendingInviteCode = null;
+      try {
+        await a.pushDailyScores(session.userId, dailyRows());
+        await a.joinGroupByCode(inviteCode);
+      } catch (e) {
+        set({ error: arabicError(e) });
       }
     }
     if (!get().pendingChoice) await get().refreshCompanion();

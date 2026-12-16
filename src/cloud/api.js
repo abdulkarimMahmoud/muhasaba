@@ -13,6 +13,18 @@ const CHEER_MESSAGES = ['أحسنت!', 'واصل التقدم', 'معًا نكم
 /** رابط العودة بعد الضغط على رابط البريد (deep link). يجب أن يكون مسجلًا في Supabase */
 export const AUTH_REDIRECT_URL = 'muhasaba://login';
 
+/** رابط دعوة المجموعة. نرفق الرمز احتياطيًا ليعمل حتى لو لم يفتح التطبيق الرابط مباشرة. */
+export function parseInviteUrl(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    if (u.protocol !== 'muhasaba:' || u.hostname !== 'join') return null;
+    const code = String(u.searchParams.get('code') || '').trim().toUpperCase();
+    return /^[A-Z0-9]{6,8}$/.test(code) ? code : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * يحلّل رابط الدخول القادم من البريد (رابط عميق أو رابط ملصوق).
  * يعيد: { kind:'session', access_token, refresh_token } أو { kind:'code', code }
@@ -59,6 +71,18 @@ export function createApi(client) {
     },
     async sendOtp(email) {
       throwIf(await client.auth.signInWithOtp({ email, options: { shouldCreateUser: true, emailRedirectTo: AUTH_REDIRECT_URL } }));
+    },
+    async googleOAuthUrl(redirectTo = AUTH_REDIRECT_URL) {
+      const d = throwIf(await client.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo,
+          skipBrowserRedirect: true,
+          queryParams: { prompt: 'select_account' },
+        },
+      }));
+      if (!d?.url) throw new Error('google_oauth_url_missing');
+      return d.url;
     },
     async verifyOtp(email, token) {
       const d = throwIf(await client.auth.verifyOtp({ email, token, type: 'email' }));

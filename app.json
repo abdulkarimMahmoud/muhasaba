@@ -2,7 +2,7 @@
   "expo": {
     "name": "محاسبة",
     "slug": "muhasaba",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -18,7 +18,7 @@
     },
     "android": {
       "package": "com.muhasaba.app",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "backgroundColor": "#1F6B52",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -36,7 +36,8 @@
         {
           "color": "#1F6B52"
         }
-      ]
+      ],
+      "expo-web-browser"
     ]
   }
 }

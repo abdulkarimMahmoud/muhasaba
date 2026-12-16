@@ -152,7 +152,8 @@ function GroupDashboard() {
   const nameById = Object.fromEntries(members.map((m) => [m.id, m.name || 'رفيق']));
 
   const shareInvite = async () => {
-    const message = `انضم إلى مجموعة «${group.name || 'رفاق الخير'}» في تطبيق محاسبة. رمز الدعوة: ${group.inviteCode}`;
+    const inviteUrl = `muhasaba://join?code=${encodeURIComponent(group.inviteCode)}`;
+    const message = `انضم إلى مجموعة «${group.name || 'رفاق الخير'}» في تطبيق محاسبة. اضغط الرابط للانضمام تلقائيًا بعد تسجيل الدخول، أو أدخل الرمز ${group.inviteCode} داخل التطبيق:\n${inviteUrl}`;
     try {
       if (Platform.OS === 'web') await navigator.clipboard.writeText(message);
       else await Share.share({ message });
