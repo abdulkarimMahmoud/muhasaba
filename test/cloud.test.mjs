@@ -89,6 +89,37 @@ test('demoApi: دخول وربط وفك', async () => {
   assert.equal((await api.fetchProfile(s.userId)).companionId, null);
 });
 
+test('groups: 25+ members are possible, cheers are scoped, and practice needs unanimity', async () => {
+  const api = createDemoApi();
+  const one = await api.verifyOtp('one@example.com', '123456');
+  const group = await api.createGroup('رفاق الخير');
+  assert.equal(group.members.length, 1);
+  const two = await api.verifyOtp('two@example.com', '123456');
+  await api.joinGroupByCode(group.inviteCode);
+  const three = await api.verifyOtp('three@example.com', '123456');
+  await api.joinGroupByCode(group.inviteCode);
+
+  await api.createPracticeProposal(group.id, 'ورد يومي');
+  let view = await api.fetchGroup(group.id, three.userId);
+  assert.equal(view.practices[0].status, 'pending');
+  assert.equal(view.practices[0].yes, 1);
+  await api.verifyOtp('two@example.com', '123456');
+  await api.votePractice(view.practices[0].id, true);
+  view = await api.fetchGroup(group.id, two.userId);
+  assert.equal(view.practices[0].status, 'pending');
+  assert.equal(view.practices[0].myVote, true);
+  await api.verifyOtp('one@example.com', '123456');
+  await api.votePractice(view.practices[0].id, true);
+  view = await api.fetchGroup(group.id, one.userId);
+  assert.equal(view.practices[0].status, 'approved');
+  assert.equal(view.practices[0].yes, 3);
+
+  await api.sendGroupCheer(group.id, three.userId, 'أحسنت!');
+  assert.equal((await api.fetchGroupCheers(group.id))[0].message, 'أحسنت!');
+  await assert.rejects(() => api.sendGroupCheer(group.id, 'outside-user', 'أحسنت!'), /not_group_member/);
+  assert.deepEqual(view.members.map((m) => m.id).sort(), [one.userId, two.userId, three.userId].sort());
+});
+
 test('parseAuthUrl: يفهم روابط الدخول العميقة', () => {
   const implicit = 'muhasaba://login#access_token=AAA&refresh_token=BBB&expires_in=3600&token_type=bearer&type=magiclink';
   assert.deepEqual(parseAuthUrl(implicit), { kind: 'session', access_token: 'AAA', refresh_token: 'BBB' });

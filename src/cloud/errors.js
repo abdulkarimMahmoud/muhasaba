@@ -1,6 +1,10 @@
 // يحوّل أخطاء الخادم إلى رسائل عربية مفهومة.
 const MESSAGES = {
-  code_not_found: 'هذا الرمز غير صحيح. تأكد منه مع رفيقك.',
+  code_not_found: 'هذا الرمز غير صحيح. تحقق من رمز دعوة المجموعة.',
+  already_in_group: 'أنت عضو في مجموعة بالفعل. غادرها أولًا للانضمام إلى مجموعة أخرى.',
+  not_group_member: 'لا يمكنك تنفيذ هذا الإجراء خارج مجموعتك.',
+  invalid_title: 'اكتب اسم العبادة المقترحة (حتى ٦٠ حرفًا).',
+  proposal_closed: 'انتهى التصويت على هذا الاقتراح.',
   own_code: 'هذا رمزك أنت. أعطه لرفيقك ليدخله عنده.',
   already_paired: 'أنت مرتبط برفيق بالفعل. افصل الارتباط أولًا.',
   companion_taken: 'صاحب هذا الرمز مرتبط برفيق آخر.',
@@ -14,7 +18,7 @@ const MESSAGES = {
 
 export function errorCode(err) {
   const raw = String((err && (err.message || err.code || err.error_description)) || err || '').toLowerCase();
-  for (const k of ['code_not_found', 'own_code', 'already_paired', 'companion_taken', 'not_authenticated']) {
+  for (const k of ['code_not_found', 'own_code', 'already_paired', 'companion_taken', 'not_authenticated', 'already_in_group', 'not_group_member', 'invalid_title', 'proposal_closed']) {
     if (raw.includes(k)) return k;
   }
   if (err && err.__code) return err.__code;

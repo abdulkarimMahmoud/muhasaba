@@ -43,6 +43,40 @@ function saveLastPushAt(iso) {
 }
 let linkSub = null; // مستمع روابط الدخول العميقة
 
+function addApprovedPracticesToTasks(practices, joinedAt) {
+  const approved = (practices || []).filter((p) => p.status === 'approved');
+  if (!approved.length) return;
+  const existing = useStore.getState().tasks;
+  const missing = approved.filter((p) => !existing.some((t) => t.id === `group_${p.id}`));
+  if (!missing.length) return;
+  const dayOf = (iso) => {
+    const d = iso ? new Date(iso) : new Date();
+    if (Number.isNaN(d.getTime())) return todayKey();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+  useStore.setState((s) => ({
+    tasks: [...s.tasks, ...missing.map((p) => {
+      const approvedDay = dayOf(p.decidedAt);
+      const memberDay = joinedAt ? dayOf(joinedAt) : approvedDay;
+      const startDay = memberDay > approvedDay ? memberDay : approvedDay;
+      return {
+        id: `group_${p.id}`,
+        section: 'adhkar',
+        title: p.title,
+        weight: 1,
+        days: [0, 1, 2, 3, 4, 5, 6],
+        fixed: false,
+        light: false,
+        dhikr: null,
+        custom: true,
+        periods: [[startDay, null]],
+        groupPracticeId: p.id,
+      };
+    })],
+  }));
+}
+
 /** يحلّل رابطًا قادمًا من البريد؛ يتفادى تحميل عميل supabase إن لم يكن الرابط رابط دخول */
 function isAuthLink(url) {
   try {
@@ -58,9 +92,12 @@ export const useCloud = create((set, get) => ({
   status: CLOUD_MODE === 'off' ? 'off' : 'loading', // off | loading | signedOut | signedIn
   session: null, // { userId, email }
   profile: null, // { id, name, inviteCode, companionId, pairedAt }
-  companion: null, // { id, name, pairedAt }
+  companion: null, // للتوافق مع بيانات الربط الثنائية القديمة
+  group: null,
+  groupMembers: [], // أسماء ونسب الأعضاء فقط، بلا تفاصيل المهام
+  groupCheers: [],
   mine: null, // ملخص نسبي
-  theirs: null, // ملخص نسب رفيقي
+  theirs: null, // للتوافق مع الإصدار السابق
   pendingChoice: null, // { updatedAt } عند وجود بيانات عند الطرفين
   codeSentTo: null, // البريد الذي أُرسل إليه الرمز
   busy: false,
@@ -130,6 +167,9 @@ export const useCloud = create((set, get) => ({
       session: null,
       profile: null,
       companion: null,
+      group: null,
+      groupMembers: [],
+      groupCheers: [],
       mine: null,
       theirs: null,
       pendingChoice: null,
@@ -281,22 +321,96 @@ export const useCloud = create((set, get) => ({
       const a = getApi();
       const profile = await a.fetchProfile(session.userId);
       if (!profile) return;
-      const from = addDays(todayKey(), -SCORE_DAYS);
       const today = todayKey();
-      const mineRows = await a.fetchScores(session.userId, from);
-      const next = { profile, mine: summarizeCompanion(mineRows, today), refreshedAt: new Date().toISOString() };
-      if (profile.companionId) {
-        const [companion, rows] = await Promise.all([a.fetchCompanion(profile.companionId), a.fetchScores(profile.companionId, from)]);
-        next.companion = companion;
-        next.theirs = summarizeCompanion(rows, today);
-      } else {
-        next.companion = null;
-        next.theirs = null;
+      const from = addDays(today, -6); // ما يلزم لعرض اليوم والأسبوع فقط
+      if (!profile.groupId) {
+        set({ profile, group: null, groupMembers: [], groupCheers: [], companion: null, mine: null, theirs: null, refreshedAt: new Date().toISOString() });
+        return;
       }
-      set(next);
+      const group = await a.fetchGroup(profile.groupId, session.userId);
+      if (!group) return;
+      addApprovedPracticesToTasks(group.practices, group.members.find((m) => m.id === session.userId)?.joinedAt);
+      const ids = group.members.map((m) => m.id);
+      const [scoreRows, cheers] = await Promise.all([
+        a.fetchGroupScores(ids, from),
+        a.fetchGroupCheers(group.id),
+      ]);
+      const groupMembers = group.members.map((member) => {
+        const rows = scoreRows.filter((r) => r.userId === member.id).map(({ userId, ...r }) => r);
+        return { ...member, summary: summarizeCompanion(rows, today) };
+      });
+      const mineMember = groupMembers.find((m) => m.id === session.userId);
+      const firstOther = groupMembers.find((m) => m.id !== session.userId);
+      set({
+        profile,
+        group,
+        groupMembers,
+        groupCheers: cheers,
+        companion: firstOther ? { id: firstOther.id, name: firstOther.name } : null,
+        mine: mineMember?.summary || null,
+        theirs: firstOther?.summary || null,
+        refreshedAt: new Date().toISOString(),
+      });
     } catch {
       /* نُبقي آخر ما عُرض */
     }
+  },
+
+  async createGroup() {
+    const ok = await get().run(async () => {
+      await getApi().createGroup('رفاق الخير');
+      await get().refreshCompanion();
+      return true;
+    });
+    return !!ok;
+  },
+
+  async joinGroup(code) {
+    const ok = await get().run(async () => {
+      await getApi().pushDailyScores(get().session.userId, dailyRows());
+      await getApi().joinGroupByCode(code);
+      await get().refreshCompanion();
+      return true;
+    });
+    return !!ok;
+  },
+
+  async leaveGroup() {
+    await get().run(async () => {
+      await getApi().leaveGroup();
+      await get().refreshCompanion();
+    });
+  },
+
+  async sendCheer(toUserId, message) {
+    const group = get().group;
+    if (!group) return false;
+    const ok = await get().run(async () => {
+      await getApi().sendGroupCheer(group.id, toUserId, message);
+      await get().refreshCompanion();
+      return true;
+    });
+    return !!ok;
+  },
+
+  async proposePractice(title) {
+    const group = get().group;
+    if (!group) return false;
+    const ok = await get().run(async () => {
+      await getApi().createPracticeProposal(group.id, title);
+      await get().refreshCompanion();
+      return true;
+    });
+    return !!ok;
+  },
+
+  async votePractice(practiceId, approved) {
+    const ok = await get().run(async () => {
+      await getApi().votePractice(practiceId, approved);
+      await get().refreshCompanion();
+      return true;
+    });
+    return !!ok;
   },
 
   async pair(code) {

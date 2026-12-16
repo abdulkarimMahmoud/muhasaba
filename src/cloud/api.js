@@ -8,6 +8,8 @@ const throwIf = (r) => {
 const mapProfile = (p) =>
   p ? { id: p.id, name: p.name || '', inviteCode: p.invite_code, companionId: p.companion_id || null, pairedAt: p.paired_at || null } : null;
 
+const CHEER_MESSAGES = ['أحسنت!', 'واصل التقدم', 'معًا نكمل'];
+
 /** رابط العودة بعد الضغط على رابط البريد (deep link). يجب أن يكون مسجلًا في Supabase */
 export const AUTH_REDIRECT_URL = 'muhasaba://login';
 
@@ -97,7 +99,11 @@ export function createApi(client) {
         .select('id,name,invite_code,companion_id,paired_at')
         .eq('id', userId)
         .maybeSingle();
-      return mapProfile(throwIf(r));
+      const profile = mapProfile(throwIf(r));
+      if (!profile) return null;
+      const membership = throwIf(await client.rpc('my_companion_group'));
+      const row = Array.isArray(membership) ? membership[0] : membership;
+      return { ...profile, groupId: row?.group_id || null };
     },
     async fetchCompanion(companionId) {
       const r = await client.from('profiles').select('id,name,paired_at').eq('id', companionId).maybeSingle();
@@ -142,6 +148,73 @@ export function createApi(client) {
         .gte('day', fromDay)
         .order('day', { ascending: true });
       return (throwIf(r) || []).map((x) => ({ day: x.day, done: x.done, total: x.total, updatedAt: x.updated_at }));
+    },
+
+    async fetchGroup(groupId, userId) {
+      if (!groupId) return null;
+      const [g, m, p] = await Promise.all([
+        client.from('companion_groups').select('id,name,invite_code').eq('id', groupId).maybeSingle(),
+        client.rpc('get_companion_group_members', { p_group_id: groupId }),
+        client.from('companion_group_practices').select('id,title,status,proposed_by,created_at,decided_at').eq('group_id', groupId).order('created_at', { ascending: false }).limit(30),
+      ]);
+      const group = throwIf(g);
+      if (!group) return null;
+      const members = throwIf(m) || [];
+      const ids = members.map((x) => x.user_id);
+      const practices = throwIf(p) || [];
+      const votes = practices.length
+        ? throwIf(await client.from('companion_practice_votes').select('practice_id,user_id,approved').in('practice_id', practices.map((x) => x.id))) || []
+        : [];
+      return {
+        id: group.id,
+        name: group.name,
+        inviteCode: group.invite_code,
+        members: members.map((m) => ({ id: m.user_id, name: m.name || '', joinedAt: m.joined_at })),
+        practices: practices.map((practice) => {
+          const pv = votes.filter((v) => v.practice_id === practice.id);
+          return {
+            id: practice.id,
+            title: practice.title,
+            status: practice.status,
+            proposedBy: practice.proposed_by,
+            createdAt: practice.created_at,
+            decidedAt: practice.decided_at,
+            yes: pv.filter((v) => v.approved).length,
+            no: pv.filter((v) => !v.approved).length,
+            myVote: pv.find((v) => v.user_id === userId)?.approved,
+          };
+        }),
+      };
+    },
+    async createGroup(name) {
+      const d = throwIf(await client.rpc('create_companion_group', { p_name: name || 'رفاق الخير' }));
+      return Array.isArray(d) ? d[0] : d;
+    },
+    async joinGroupByCode(code) {
+      const d = throwIf(await client.rpc('join_companion_group', { p_code: String(code || '').trim().toUpperCase() }));
+      return Array.isArray(d) ? d[0] : d;
+    },
+    async leaveGroup() {
+      throwIf(await client.rpc('leave_companion_group'));
+    },
+    async fetchGroupScores(userIds, fromDay) {
+      if (!userIds?.length) return [];
+      const r = await client.from('daily_scores').select('user_id,day,done,total,updated_at').in('user_id', userIds).gte('day', fromDay).order('day', { ascending: true });
+      return (throwIf(r) || []).map((x) => ({ userId: x.user_id, day: x.day, done: x.done, total: x.total, updatedAt: x.updated_at }));
+    },
+    async sendGroupCheer(groupId, toUserId, message) {
+      if (!CHEER_MESSAGES.includes(message)) throw new Error('invalid_cheer');
+      throwIf(await client.rpc('send_companion_cheer', { p_group_id: groupId, p_to_user: toUserId, p_message: message }));
+    },
+    async fetchGroupCheers(groupId) {
+      const r = await client.from('companion_group_cheers').select('id,from_user,to_user,message,created_at').eq('group_id', groupId).order('created_at', { ascending: false }).limit(15);
+      return throwIf(r) || [];
+    },
+    async createPracticeProposal(groupId, title) {
+      throwIf(await client.rpc('propose_companion_practice', { p_group_id: groupId, p_title: title }));
+    },
+    async votePractice(practiceId, approved) {
+      throwIf(await client.rpc('vote_companion_practice', { p_practice_id: practiceId, p_approved: !!approved }));
     },
   };
 }
