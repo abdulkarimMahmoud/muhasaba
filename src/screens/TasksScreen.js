@@ -45,7 +45,6 @@ export default function TasksScreen({ today }) {
   const th = useTheme();
   const tasks = useStore((s) => s.tasks);
   const setTaskEnabled = useStore((s) => s.setTaskEnabled);
-  const applyPreset = useStore((s) => s.applyPreset);
   const removeCustomTask = useStore((s) => s.removeCustomTask);
   const [adding, setAdding] = useState(false);
 
@@ -57,40 +56,6 @@ export default function TasksScreen({ today }) {
       showsVerticalScrollIndicator={false}
     >
       <ScreenHeader kicker={`${arNum(enabledCount)} مهمة مفعّلة من ${arNum(tasks.length)}`} title="مهامي" />
-
-      <Card style={{ gap: 6, backgroundColor: th.accentSoft, borderColor: th.accentSoft }}>
-        <View style={{ flexDirection: ROW, alignItems: 'center', gap: 8 }}>
-          <Icon name="lightbulb-on-outline" size={20} color={th.accent} />
-          <Text variant="heading" color={th.accent}>
-            ابدأ خفيفًا ثم زِد
-          </Text>
-        </View>
-        <Text variant="small" color={th.text}>
-          الصلوات الخمس على وقتها ثابتة، وكل ما سواها تضيفه متى شئت. أي مهمة تفعّلها تُحتسب من اليوم، ولا يتغيّر ما مضى من أسابيعك.
-        </Text>
-        <View style={{ flexDirection: ROW, gap: 8, marginTop: 6 }}>
-          <Button
-            kind="soft"
-            title="بداية خفيفة"
-            icon="feather"
-            style={{ flex: 1 }}
-            onPress={() =>
-              confirm('بداية خفيفة', 'ستبقى الصلوات الخمس وأذكار الصباح والمساء فقط، وتُوقَف بقية المهام من اليوم.', 'تطبيق', () =>
-                applyPreset('light', today)
-              )
-            }
-          />
-          <Button
-            kind="soft"
-            title="الجدول كاملًا"
-            icon="format-list-checks"
-            style={{ flex: 1 }}
-            onPress={() =>
-              confirm('الجدول كاملًا', 'ستُفعَّل كل مهام الجدول من اليوم.', 'تطبيق', () => applyPreset('full', today))
-            }
-          />
-        </View>
-      </Card>
 
       {SECTIONS.map((sec) => {
         const list = tasks.filter((t) => t.section === sec.id);
