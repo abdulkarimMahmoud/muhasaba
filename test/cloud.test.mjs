@@ -71,22 +71,44 @@ test('errors: ترجمة معرّفات الخادم', () => {
   assert.match(arabicError(new Error('companion_taken')), /مرتبط/);
 });
 
-test('demoApi: دخول وربط وفك', async () => {
+test('demoApi: دخول وانضمام ومغادرة رفقة', async () => {
   const api = createDemoApi();
-  await assert.rejects(() => api.pairWithCode('DEMO2345'), /not_authenticated/);
+  await assert.rejects(() => api.joinGroup('DEMO2345'), /not_authenticated/);
   await assert.rejects(() => api.verifyOtp('a@b.co', '000000'), /invalid_code/);
   const s = await api.verifyOtp('a@b.co', '123456');
-  const me = await api.fetchProfile(s.userId);
-  await assert.rejects(() => api.pairWithCode(me.inviteCode), /own_code/);
-  await assert.rejects(() => api.pairWithCode('ZZZZZZZZ'), /code_not_found/);
-  const c = await api.pairWithCode(' demo2345 ');
-  assert.equal(c.name, 'أبو أحمد');
-  await assert.rejects(() => api.pairWithCode('DEMO2345'), /already_paired/);
-  assert.equal((await api.fetchProfile(s.userId)).companionId, 'bot');
-  const scores = await api.fetchScores('bot', '2026-01-01');
-  assert.ok(scores.length > 30);
-  await api.unpair();
-  assert.equal((await api.fetchProfile(s.userId)).companionId, null);
+  await assert.rejects(() => api.joinGroup('ZZZZZZZZ'), /code_not_found/);
+  await api.joinGroup(' demo2345 ');
+  const state = await api.fetchGroupState();
+  assert.equal(state.group.name, 'رفقة الفجر');
+  assert.equal(state.members.find((m) => m.id === s.userId).role, 'member');
+  assert.ok((await api.fetchScoresFor(state.members.map((m) => m.id), '2026-01-01')).length > 30);
+  await assert.rejects(() => api.joinGroup('DEMO2345'), /already_in_group/);
+  await api.leaveGroup();
+  assert.equal(await api.fetchGroupState(), null);
+});
+
+test('demoApi: لا تعتمد العبادة إلا بإجماع الأعضاء', async () => {
+  const api = createDemoApi();
+  await api.verifyOtp('unanimity@example.com', '123456');
+  await api.createGroup('رفقة الإجماع');
+  await api.propose({ title: 'اقتراح العضو الوحيد', weight: 2, section: 'adhkar', days: [1], taskRef: null });
+  let state = await api.fetchGroupState();
+  assert.equal(state.suggestions[0].status, 'approved'); // مجموعة من عضو واحد: صوته هو الإجماع
+
+  await api.verifyOtp('second@example.com', '123456');
+  await api.joinGroup(state.group.inviteCode);
+  await api.propose({ title: 'عبادة تجريبية', weight: 2, section: 'adhkar', days: [1], taskRef: null });
+  let updated = await api.fetchGroupState();
+  const pending = updated.suggestions.find((x) => x.title === 'عبادة تجريبية');
+  assert.equal(pending.status, 'open');
+  await api.vote(pending.id, true); // لا يكفي تصويت العضو نفسه مرتين
+  updated = await api.fetchGroupState();
+  assert.equal(updated.suggestions.find((x) => x.id === pending.id).status, 'open');
+  await api.verifyOtp('unanimity@example.com', '123456');
+  await api.vote(pending.id, true);
+  updated = await api.fetchGroupState();
+  assert.equal(updated.suggestions.find((x) => x.id === pending.id).status, 'approved');
+  assert.equal(updated.votes.filter((v) => v.suggestionId === pending.id && v.yes).length, 2);
 });
 
 test('parseAuthUrl: يفهم روابط الدخول العميقة', () => {

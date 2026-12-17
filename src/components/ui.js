@@ -149,6 +149,11 @@ export function Segmented({ options, value, onChange }) {
             <Text variant="small" color={active ? th.primary : th.textSoft} style={{ fontFamily: active ? FONT.bold : FONT.regular }}>
               {o.label}
             </Text>
+            {o.badge ? (
+              <View style={{ minWidth: 18, height: 18, borderRadius: 9, backgroundColor: th.danger, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 }}>
+                <Text variant="tiny" color="#fff" style={{ textAlign: 'center', lineHeight: 15 }}>{o.badge}</Text>
+              </View>
+            ) : null}
           </Pressable>
         );
       })}

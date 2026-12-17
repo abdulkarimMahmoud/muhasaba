@@ -41,6 +41,7 @@ export default function AuthPanel() {
   const codeSentTo = useCloud((s) => s.codeSentTo);
   const busy = useCloud((s) => s.busy);
   const error = useCloud((s) => s.error);
+  const signInWithGoogle = useCloud((s) => s.signInWithGoogle);
   const requestCode = useCloud((s) => s.requestCode);
   const confirmCode = useCloud((s) => s.confirmCode);
   const signInWithLink = useCloud((s) => s.signInWithLink);
@@ -54,6 +55,8 @@ export default function AuthPanel() {
   if (!codeSentTo) {
     return (
       <View style={{ gap: 10 }}>
+        <Button title="المتابعة باستخدام Google" icon="google" disabled={busy} onPress={signInWithGoogle} />
+        <Text variant="tiny" color={th.textFaint} style={{ textAlign: 'center', marginVertical: 2 }}>أو سجّل بالبريد الإلكتروني</Text>
         <Text variant="small" color={th.textSoft}>
           بريدك الإلكتروني
         </Text>

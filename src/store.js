@@ -10,6 +10,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DEFAULT_TASKS } from './data/tasks';
 import { weekStart, compareKeys } from './lib/dates';
 import { setHijriOffset } from './lib/hijri';
+import { applyApproved, detachGroupTasks } from './lib/groups';
 
 const STORE_VERSION = 1;
 
@@ -34,7 +35,8 @@ const initialData = () => ({
   version: STORE_VERSION,
   onboarded: false,
   profile: { id: uid(), name: '' },
-  companion: null, // لاحقًا: { id, name, inviteCode, status }
+  companion: null, // توافق بيانات الإصدارات السابقة
+  group: { seen: [], msgSeenAt: null },
   tasks: freshTasks(),
   log: {},
   settings: DEFAULT_SETTINGS,
@@ -128,6 +130,21 @@ export const useStore = create(
       removeCustomTask: (id) =>
         set((s) => ({ tasks: s.tasks.filter((t) => !(t.id === id && t.custom)) })),
 
+      /** تفعيل اقتراحات الرفقة المعتمدة محليًا مرة واحدة لكل اقتراح. */
+      applyGroupApproved: (approved, today) => {
+        const state = get();
+        const seen = state.group?.seen || [];
+        const result = applyApproved(state.tasks, approved, seen, today);
+        if (result.added.length || result.seen.length !== seen.length) {
+          set((s) => ({ tasks: result.tasks, group: { ...(s.group || {}), seen: result.seen } }));
+        }
+        return result.added;
+      },
+
+      /** عند مغادرة الرفقة تبقى مهامها محلية خاصة، وننسى مؤشرات الرسائل والاقتراحات. */
+      detachGroup: () => set((s) => ({ tasks: detachGroupTasks(s.tasks), group: { seen: [], msgSeenAt: null } })),
+      markMessagesSeen: (iso) => set((s) => ({ group: { ...(s.group || {}), seen: s.group?.seen || [], msgSeenAt: iso } })),
+
       setName: (name) => set((s) => ({ profile: { ...s.profile, name: name.trim() } })),
 
       setTheme: (theme) => set((s) => ({ settings: { ...s.settings, theme } })),
@@ -152,8 +169,8 @@ export const useStore = create(
         })),
 
       exportData: () => {
-        const { version, profile, tasks, log, settings } = get();
-        return JSON.stringify({ app: 'muhasaba', version, profile, tasks, log, settings }, null, 2);
+        const { version, profile, tasks, log, settings, group } = get();
+        return JSON.stringify({ app: 'muhasaba', version, profile, tasks, log, settings, groupSeen: group?.seen || [] }, null, 2);
       },
 
       importData: (text) => {
@@ -172,6 +189,7 @@ export const useStore = create(
           tasks: mergeTasks(data.tasks),
           log: data.log,
           settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) },
+          group: { ...(s.group || {}), seen: Array.isArray(data.groupSeen) ? data.groupSeen : (s.group?.seen || []) },
         }));
         return { ok: true };
       },
@@ -187,6 +205,7 @@ export const useStore = create(
         onboarded: s.onboarded,
         profile: s.profile,
         companion: s.companion,
+        group: s.group || { seen: [], msgSeenAt: null },
         tasks: s.tasks,
         log: s.log,
         settings: s.settings,
@@ -198,6 +217,7 @@ export const useStore = create(
           ...current,
           ...p,
           tasks: mergeTasks(p.tasks || current.tasks),
+          group: { seen: [], msgSeenAt: null, ...(p.group || {}) },
           settings: {
             ...DEFAULT_SETTINGS,
             ...(p.settings || {}),

@@ -1,13 +1,16 @@
-// حالة الحساب والرفيق (في الذاكرة). بيانات المستخدم نفسها تبقى في store.js المحلي أولًا.
+// حالة الحساب والرفقة (في الذاكرة). بيانات المستخدم نفسها تبقى في store.js المحلي أولًا.
 import { create } from 'zustand';
-import { AppState, Linking } from 'react-native';
+import { AppState, Linking, Platform } from 'react-native';
+import * as WebBrowser from 'expo-web-browser';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useStore } from '../store';
 import { CLOUD_MODE } from './config';
 import { createDemoApi } from './demoApi';
 import { arabicError } from './errors';
-import { buildDailyRows, summarizeCompanion, planSignIn, hashString, SCORE_DAYS } from './sync';
+import { buildDailyRows, summarizeCompanion, planSignIn, hashString } from './sync';
 import { todayKey, addDays } from '../lib/dates';
+
+const MEMBER_SCORE_DAYS = 42; // ستة أسابيع تكفي لشاشات الرفقة
 
 let api = null;
 function getApi() {
@@ -25,42 +28,32 @@ const AUTOSYNC_MS = 3000;
 let lastHash = null; // بصمة آخر بيانات رُفعت
 let timer = null;
 let started = false;
-let lastPushAt = null; // وقت آخر رفع ناجح للسحابة من هذا الجهاز (يُحفظ محليًا)
+let lastPushAt = null;
+let pendingInviteCode = null;
 const META_KEY = 'muhasaba-cloud-meta-v1';
-
 async function loadMeta() {
-  try {
-    const raw = await AsyncStorage.getItem(META_KEY);
-    if (raw) lastPushAt = JSON.parse(raw).lastPushAt || null;
-  } catch {
-    /* تجاهل */
-  }
+  try { const raw = await AsyncStorage.getItem(META_KEY); if (raw) lastPushAt = JSON.parse(raw).lastPushAt || null; } catch { /* تجاهل */ }
 }
-
 function saveLastPushAt(iso) {
   lastPushAt = iso;
   AsyncStorage.setItem(META_KEY, JSON.stringify({ lastPushAt: iso })).catch(() => {});
 }
-let linkSub = null; // مستمع روابط الدخول العميقة
-
-/** يحلّل رابطًا قادمًا من البريد؛ يتفادى تحميل عميل supabase إن لم يكن الرابط رابط دخول */
 function isAuthLink(url) {
-  try {
-    // eslint-disable-next-line global-require
-    return !!require('./api').parseAuthUrl(url);
-  } catch {
-    return false;
-  }
+  try { return !!require('./api').parseAuthUrl(url); } catch { return false; }
 }
 
 export const useCloud = create((set, get) => ({
   mode: CLOUD_MODE,
   status: CLOUD_MODE === 'off' ? 'off' : 'loading', // off | loading | signedOut | signedIn
   session: null, // { userId, email }
-  profile: null, // { id, name, inviteCode, companionId, pairedAt }
-  companion: null, // { id, name, pairedAt }
-  mine: null, // ملخص نسبي
-  theirs: null, // ملخص نسب رفيقي
+  profile: null, // { id, name }
+  group: null, // { id, name, inviteCode, ownerId, createdAt } أو null إن لم أكن في رفقة
+  members: [], // [{ id, name, role, joinedAt }]
+  suggestions: [],
+  votes: [],
+  messages: [],
+  summaries: {}, // { [userId]: ملخص النسب }
+  activated: [], // عناوين عبادات فُعّلت للتو من اقتراحات معتمدة (تُعرض مرة)
   pendingChoice: null, // { updatedAt } عند وجود بيانات عند الطرفين
   codeSentTo: null, // البريد الذي أُرسل إليه الرمز
   busy: false,
@@ -90,31 +83,31 @@ export const useCloud = create((set, get) => ({
     a.onAuthChange((s) => {
       if (!s && get().status === 'signedIn') get().reset();
     });
-    // الدخول من رابط البريد: عند فتح التطبيق من الرابط أو عودته للواجهة
     const handleUrl = (url) => {
-      if (url && get().status !== 'signedIn' && isAuthLink(url)) get().signInWithLink(String(url));
+      if (!url) return;
+      const code = require('./api').parseInviteUrl(String(url));
+      if (code) {
+        if (get().status === 'signedIn') get().joinGroup(code);
+        else pendingInviteCode = code;
+        return;
+      }
+      if (get().status !== 'signedIn' && isAuthLink(url)) get().signInWithLink(String(url));
     };
-    Linking.getInitialURL()
-      .then((u) => handleUrl(u))
-      .catch(() => {});
-    try {
-      linkSub = Linking.addEventListener('url', (e) => handleUrl(e && e.url));
-    } catch {
-      linkSub = null;
-    }
+    Linking.getInitialURL().then(handleUrl).catch(() => {});
+    try { Linking.addEventListener('url', (e) => handleUrl(e && e.url)); } catch { /* غير مدعوم */ }
     AppState.addEventListener('change', (st) => {
       const client = a.client;
       if (client && client.auth) {
         if (st === 'active') client.auth.startAutoRefresh();
         else client.auth.stopAutoRefresh();
       }
-      if (st === 'active' && get().status === 'signedIn') get().refreshCompanion();
+      if (st === 'active' && get().status === 'signedIn') get().refreshGroup();
     });
     useStore.subscribe(() => get().scheduleSync());
     await loadMeta();
     try {
+      if (Platform.OS === 'web' && typeof window !== 'undefined') handleUrl(window.location.href);
       const s = await a.getSession();
-      // جلسة محفوظة = فتح عادي للتطبيق (ليس دخولًا جديدًا): لا سؤال استرجاع/رفع
       if (s) await get().afterSignIn(s, { auto: true });
       else set({ status: 'signedOut' });
     } catch {
@@ -129,9 +122,13 @@ export const useCloud = create((set, get) => ({
       status: 'signedOut',
       session: null,
       profile: null,
-      companion: null,
-      mine: null,
-      theirs: null,
+      group: null,
+      members: [],
+      suggestions: [],
+      votes: [],
+      messages: [],
+      summaries: {},
+      activated: [],
       pendingChoice: null,
       codeSentTo: null,
     });
@@ -144,7 +141,6 @@ export const useCloud = create((set, get) => ({
       try {
         await getApi().sendOtp(e);
       } finally {
-        // ننتقل لشاشة الرابط دائمًا (حتى عند فشل الإرسال) ليتمكن المستخدم من لصق رابط وصل سابقًا
         set({ codeSentTo: e });
       }
       return true;
@@ -165,7 +161,6 @@ export const useCloud = create((set, get) => ({
 
   backToEmail: () => set({ codeSentTo: null, error: null }),
 
-  /** دخول عبر رابط البريد: يُفتح التلقائيًا، أو يلصقه المستخدم يدويًا */
   async signInWithLink(url) {
     const ok = await get().run(async () => {
       const s = await getApi().redeemAuthUrl(String(url || '').trim());
@@ -175,12 +170,23 @@ export const useCloud = create((set, get) => ({
     return !!ok;
   },
 
-  /**
-   * بعد التحقق من الهوية.
-   * auto=true: استعادة جلسة محفوظة عند فتح التطبيق — لا نسأل "أيهما تريد أن يبقى؟"
-   *            بل نتبع قاعدة عليا بسيطة: أحدث نسخة هي التي تفوز.
-   * auto=false: دخول جديد صريح (رابط/رمز) — يظهر السؤال عند وجود بيانات عند الطرفين.
-   */
+  async signInWithGoogle() {
+    const ok = await get().run(async () => {
+      const redirectTo = Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.origin : 'muhasaba://login';
+      const url = await getApi().googleOAuthUrl(redirectTo);
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.location.assign(url);
+        return true;
+      }
+      const result = await WebBrowser.openAuthSessionAsync(url, 'muhasaba://login');
+      if (result.type !== 'success' || !result.url) return false;
+      const s = await getApi().redeemAuthUrl(result.url);
+      await get().afterSignIn(s);
+      return true;
+    });
+    return !!ok;
+  },
+
   async afterSignIn(session, { auto = false } = {}) {
     const a = getApi();
     const local = useStore.getState();
@@ -201,22 +207,25 @@ export const useCloud = create((set, get) => ({
       await get().syncNow({ silent: true });
     } else if (plan === 'ask') {
       if (auto) {
-        // فتح عادي على نفس الجهاز: لا نسأل إطلاقًا.
-        // استرجع فقط إن كانت السحابة تغيّرت بعد آخر رفع من هذا الجهاز (جهاز آخر أحدث).
         const cloudChangedSinceMyPush = backup.updatedAt && (!lastPushAt || backup.updatedAt > lastPushAt);
         if (cloudChangedSinceMyPush && lastPushAt) {
           const r = useStore.getState().importData(JSON.stringify(backup.data));
           if (r.ok) lastHash = hashString(useStore.getState().exportData());
         } else {
-          // هذا الجهاز هو مصدر الحقيقة: نرفع بصمت
           lastHash = null;
           await get().syncNow({ silent: true });
         }
-      } else {
-        set({ pendingChoice: { updatedAt: backup.updatedAt, data: backup.data } });
-      }
+      } else set({ pendingChoice: { updatedAt: backup.updatedAt, data: backup.data } });
     }
-    if (!get().pendingChoice) await get().refreshCompanion();
+    if (pendingInviteCode) {
+      const inviteCode = pendingInviteCode;
+      pendingInviteCode = null;
+      try {
+        await a.pushDailyScores(session.userId, dailyRows());
+        await a.joinGroup(inviteCode);
+      } catch (e) { set({ error: arabicError(e) }); }
+    }
+    if (!get().pendingChoice) await get().refreshGroup();
   },
 
   /** عند وجود بيانات محلية وسحابية معًا */
@@ -234,7 +243,7 @@ export const useCloud = create((set, get) => ({
         await get().syncNow({ silent: true });
       }
       set({ pendingChoice: null });
-      await get().refreshCompanion();
+      await get().refreshGroup();
     });
   },
 
@@ -262,7 +271,7 @@ export const useCloud = create((set, get) => ({
       saveLastPushAt(new Date().toISOString());
       lastHash = hash;
       set({ lastSyncAt: new Date().toISOString() });
-      if (!auto) await get().refreshCompanion();
+      if (!auto) await get().refreshGroup();
     };
     if (auto) {
       try {
@@ -274,48 +283,83 @@ export const useCloud = create((set, get) => ({
     else await get().run(body);
   },
 
-  async refreshCompanion() {
+  clearActivated: () => set({ activated: [] }),
+
+  /** يجلب حالة الرفقة ونسب أعضائها ويفعّل ما اعتُمد من اقتراحاتها */
+  async refreshGroup() {
     const { status, session } = get();
     if (status !== 'signedIn') return;
     try {
       const a = getApi();
       const profile = await a.fetchProfile(session.userId);
       if (!profile) return;
-      const from = addDays(todayKey(), -SCORE_DAYS);
-      const today = todayKey();
-      const mineRows = await a.fetchScores(session.userId, from);
-      const next = { profile, mine: summarizeCompanion(mineRows, today), refreshedAt: new Date().toISOString() };
-      if (profile.companionId) {
-        const [companion, rows] = await Promise.all([a.fetchCompanion(profile.companionId), a.fetchScores(profile.companionId, from)]);
-        next.companion = companion;
-        next.theirs = summarizeCompanion(rows, today);
-      } else {
-        next.companion = null;
-        next.theirs = null;
+      const st = await a.fetchGroupState();
+      const hadGroup = !!get().group;
+      if (!st) {
+        set({ profile, group: null, members: [], suggestions: [], votes: [], messages: [], summaries: {}, refreshedAt: new Date().toISOString() });
+        if (hadGroup || useStore.getState().tasks.some((t) => t.grp)) useStore.getState().detachGroup();
+        return;
       }
-      set(next);
+      const today = todayKey();
+      const rows = await a.fetchScoresFor(
+        st.members.map((m) => m.id),
+        addDays(today, -MEMBER_SCORE_DAYS)
+      );
+      const by = {};
+      for (const r of rows) (by[r.userId] = by[r.userId] || []).push(r);
+      const summaries = {};
+      for (const m of st.members) summaries[m.id] = summarizeCompanion(by[m.id] || [], today);
+      const approved = st.suggestions.filter((x) => x.status === 'approved');
+      const added = useStore.getState().applyGroupApproved(approved, today);
+      set({
+        profile,
+        group: st.group,
+        members: st.members,
+        suggestions: st.suggestions,
+        votes: st.votes,
+        messages: st.messages,
+        summaries,
+        activated: added.length ? [...get().activated, ...added] : get().activated,
+        refreshedAt: new Date().toISOString(),
+      });
     } catch {
       /* نُبقي آخر ما عُرض */
     }
   },
 
-  async pair(code) {
+  /** ينفّذ إجراءً على الرفقة ثم يحدّث الحالة. يعيد true عند النجاح */
+  async act(fn) {
     const ok = await get().run(async () => {
-      // نرفع نسبي أولًا ليرى الرفيق شيئًا فور الربط
-      await getApi().pushDailyScores(get().session.userId, dailyRows());
-      await getApi().pairWithCode(code);
-      await get().refreshCompanion();
+      await fn(getApi());
+      await get().refreshGroup();
       return true;
     });
     return !!ok;
   },
 
-  async unpair() {
-    await get().run(async () => {
-      await getApi().unpair();
-      await get().refreshCompanion();
-    });
-  },
+  createGroup: (name) =>
+    get().act(async (a) => {
+      await a.pushDailyScores(get().session.userId, dailyRows());
+      await a.createGroup(name);
+    }),
+  joinGroup: (code) =>
+    get().act(async (a) => {
+      // نرفع نسبي أولًا ليراني الأعضاء فور الانضمام
+      await a.pushDailyScores(get().session.userId, dailyRows());
+      await a.joinGroup(code);
+    }),
+  leaveGroup: () => get().act((a) => a.leaveGroup()),
+  deleteGroup: () => get().act((a) => a.deleteGroup()),
+  renameGroup: (name) => get().act((a) => a.renameGroup(name)),
+  regenInvite: () => get().act((a) => a.regenInvite()),
+  removeMember: (id) => get().act((a) => a.removeMember(id)),
+  setDeputy: (id) => get().act((a) => a.setDeputy(id)),
+  propose: (s) => get().act((a) => a.propose(s)),
+  vote: (id, yes) => get().act((a) => a.vote(id, yes)),
+  decide: (id, approve) => get().act((a) => a.decide(id, approve)),
+  withdraw: (id) => get().act((a) => a.withdraw(id)),
+  sendMessage: (to, body) => get().act((a) => a.sendMessage(to, body)),
+  deleteMessage: (id) => get().act((a) => a.deleteMessage(id)),
 
   async signOut() {
     await get().run(async () => {

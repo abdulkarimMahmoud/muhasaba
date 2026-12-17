@@ -1,63 +1,48 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { View, ScrollView, Pressable, Share, Platform, ActivityIndicator } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { View, ScrollView, Share, Platform, ActivityIndicator, TextInput } from 'react-native';
 import { useStore } from '../store';
 import { useCloud } from '../cloud/store';
 import { buildDailyRows, summarizeCompanion } from '../cloud/sync';
 import { useTheme, FONT } from '../theme';
-import { Text, Icon, Card, Button, Bar, ScreenHeader } from '../components/ui';
+import { Text, Icon, Card, Button, Segmented, ScreenHeader } from '../components/ui';
 import AuthPanel, { LatinInput } from '../components/AuthPanel';
-import { ROW, START } from '../rtl';
-import { DAY_SHORT, dow, arNum, formatShort } from '../lib/dates';
+import MessagesCard from '../components/group/MessagesCard';
+import SuggestionsCard from '../components/group/SuggestionsCard';
+import MembersCard from '../components/group/MembersCard';
+import Sheet from '../components/Sheet';
+import { ROW, START, textRTL } from '../rtl';
+import { arNum } from '../lib/dates';
+import { ago } from '../lib/ago';
+import { MAX_MEMBERS, ROLE_LABEL, pendingParts } from '../lib/groups';
 import { confirmAction } from '../lib/confirm';
-
-const pctText = (p) => (p == null ? "—" : `${arNum(Math.round(p * 100))}٪`);
-
-function heatIndex(p) {
-  if (p == null) return 0;
-  if (p < 0.25) return 1;
-  if (p < 0.5) return 2;
-  if (p < 0.75) return 3;
-  return 4;
-}
-
-function ago(iso) {
-  if (!iso) return null;
-  const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
-  if (mins < 2) return 'الآن';
-  if (mins < 60) return `قبل ${arNum(mins)} دقيقة`;
-  const h = Math.round(mins / 60);
-  if (h < 24) return `قبل ${arNum(h)} ساعة`;
-  const d = Math.round(h / 24);
-  return d === 1 ? 'أمس' : `قبل ${arNum(d)} أيام`;
-}
 
 export default function CompanionScreen({ today }) {
   const th = useTheme();
   const mode = useCloud((s) => s.mode);
   const status = useCloud((s) => s.status);
   const pendingChoice = useCloud((s) => s.pendingChoice);
-  const companion = useCloud((s) => s.companion);
-  const refreshCompanion = useCloud((s) => s.refreshCompanion);
+  const group = useCloud((s) => s.group);
+  const refreshGroup = useCloud((s) => s.refreshGroup);
 
   // تحديث دوري أثناء فتح الشاشة (لا Realtime، فنكتفي بالسحب كل دقيقة)
   useEffect(() => {
     if (status !== 'signedIn') return undefined;
-    refreshCompanion();
-    const t = setInterval(refreshCompanion, 60000);
+    refreshGroup();
+    const t = setInterval(refreshGroup, 60000);
     return () => clearInterval(t);
-  }, [status, refreshCompanion]);
+  }, [status, refreshGroup]);
 
   let body;
   if (mode === 'off') body = <CloudOff />;
   else if (status === 'loading') body = <ActivityIndicator color={th.primary} style={{ marginTop: 40 }} />;
   else if (status === 'signedOut') body = <SignedOut />;
   else if (pendingChoice) body = <ChoiceCard />;
-  else if (!companion) body = <NoCompanion />;
-  else body = <Dashboard today={today} />;
+  else if (!group) body = <NoGroup />;
+  else body = <GroupView today={today} />;
 
   return (
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 28, gap: 14 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-      <ScreenHeader kicker="سنشدّ عضدك بأخيك" title="الرفيق" />
+      <ScreenHeader kicker="سنشدّ عضدك بأخيك" title="الرفقة" />
       {body}
     </ScrollView>
   );
@@ -70,11 +55,11 @@ function Intro() {
       <View style={{ flexDirection: ROW, alignItems: 'center', gap: 8 }}>
         <Icon name="account-heart-outline" size={22} color={th.accent} />
         <Text variant="heading" color={th.accent}>
-          رفيق واحد يشدّ عضدك
+          رفقة تشدّ عضدك
         </Text>
       </View>
       <Text variant="small">
-        اختر أخًا واحدًا يتابع معك. يرى كل منكما <Text variant="small" style={{ fontFamily: FONT.bold }}>نسب الإنجاز وأيام الاستمرار فقط</Text>، أما تفاصيل مهامك وأذكارك فتبقى لك وحدك.
+        ابدأ برفيق واحد أو اجمع رفقة حتى {arNum(MAX_MEMBERS)} شخصًا: إخوة وأخوات، أزواجًا وزوجات، أصدقاء وأقارب. يرى الجميع <Text variant="small" style={{ fontFamily: FONT.bold }}>نسب الإنجاز وأيام الاستمرار فقط</Text>، أما تفاصيل مهامك وأذكارك فتبقى لك وحدك. وتقترحون عبادات جديدة معًا، ولا تُضاف العبادة إلا بإجماع أعضاء الرفقة.
       </Text>
     </Card>
   );
@@ -91,7 +76,7 @@ function CloudOff() {
           <Text variant="heading">الحساب غير مفعّل في هذه النسخة</Text>
         </View>
         <Text variant="small" color={th.textSoft}>
-          التطبيق يعمل محليًا بالكامل. لتفعيل الحساب وربط الرفيق، أنشئ مشروع Supabase مجانيًا واتبع الملف docs/CLOUD_SETUP.md ثم أعد بناء التطبيق.
+          التطبيق يعمل محليًا بالكامل. لتفعيل الحساب والرفقة، أنشئ مشروع Supabase مجانيًا واتبع الملف docs/CLOUD_SETUP.md ثم أعد بناء التطبيق.
         </Text>
       </Card>
     </>
@@ -106,7 +91,7 @@ function SignedOut() {
       <Card style={{ gap: 10 }}>
         <Text variant="heading">سجّل الدخول</Text>
         <Text variant="small" color={th.textSoft}>
-          بالبريد فقط، بلا كلمة سر. يحفظ لك الحساب نسخة احتياطية من بياناتك ويتيح الربط برفيقك.
+          سجّل بحساب Google أو بالبريد. يحفظ لك الحساب نسخة احتياطية من بياناتك ويتيح لك إنشاء رفقة أو الانضمام إلى رفقة.
         </Text>
         <AuthPanel />
       </Card>
@@ -136,18 +121,87 @@ function ChoiceCard() {
   );
 }
 
-function NoCompanion() {
+function NoGroup() {
   const th = useTheme();
-  const profile = useCloud((s) => s.profile);
-  const pair = useCloud((s) => s.pair);
+  const createGroup = useCloud((s) => s.createGroup);
+  const joinGroup = useCloud((s) => s.joinGroup);
   const busy = useCloud((s) => s.busy);
   const error = useCloud((s) => s.error);
+  const clearError = useCloud((s) => s.clearError);
   const [code, setCode] = useState('');
+  const [name, setName] = useState('');
+
+  return (
+    <>
+      <Intro />
+      <Card style={{ gap: 10 }}>
+        <Text variant="heading">عندي رمز رفقة</Text>
+        <Text variant="small" color={th.textSoft}>
+          اطلب الرمز من مدير الرفقة أو من أي عضو فيها.
+        </Text>
+        <LatinInput
+          value={code}
+          onChangeText={(v) => setCode(v.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8))}
+          placeholder="ABCD2345"
+          maxLength={8}
+          style={{ letterSpacing: 4, textAlign: 'center', fontSize: 20 }}
+          onSubmitEditing={() => code.length >= 6 && joinGroup(code)}
+          accessibilityLabel="رمز الرفقة"
+        />
+        <Button title="انضم إلى الرفقة" icon="account-plus-outline" disabled={busy || code.length < 6} onPress={async () => (await joinGroup(code)) && setCode('')} />
+      </Card>
+
+      <Card style={{ gap: 10 }}>
+        <Text variant="heading">أنشئ رفقة جديدة</Text>
+        <Text variant="small" color={th.textSoft}>
+          تصير مديرها، وتدعو إليها من تشاء برمز الدعوة (حتى {arNum(MAX_MEMBERS)} شخصًا)، وتعيّن لك نائبًا.
+        </Text>
+        <TextInput
+          value={name}
+          onChangeText={(v) => {
+            clearError();
+            setName(v);
+          }}
+          placeholder="اسم الرفقة، مثل: رفقة الفجر"
+          placeholderTextColor={th.textFaint}
+          maxLength={40}
+          accessibilityLabel="اسم الرفقة"
+          style={[
+            textRTL,
+            {
+              fontFamily: FONT.regular,
+              fontSize: 16,
+              color: th.text,
+              backgroundColor: th.surface,
+              borderWidth: 1,
+              borderColor: th.border,
+              borderRadius: 10,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+            },
+          ]}
+        />
+        <Button title="إنشاء الرفقة" icon="account-group-outline" kind="soft" disabled={busy || !name.trim()} onPress={async () => (await createGroup(name.trim())) && setName('')} />
+      </Card>
+      {error ? (
+        <Text variant="small" color={th.danger}>
+          {error}
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
+function InviteCard({ group, canRegen }) {
+  const th = useTheme();
+  const regenInvite = useCloud((s) => s.regenInvite);
+  const busy = useCloud((s) => s.busy);
   const [copied, setCopied] = useState(false);
-  const mine = profile?.inviteCode || '';
+  const code = group.inviteCode;
 
   const share = async () => {
-    const message = `ارتبط بي في تطبيق «محاسبة» لنشدّ عضد بعضنا. رمز الدعوة: ${mine}`;
+    const inviteUrl = `muhasaba://join?code=${encodeURIComponent(code)}`;
+    const message = `انضم إلى رفقتنا «${group.name}» في تطبيق «محاسبة». افتح الرابط للانضمام تلقائيًا بعد تسجيل الدخول، أو أدخل الرمز ${code}:\n${inviteUrl}`;
     if (Platform.OS === 'web') {
       try {
         await navigator.clipboard.writeText(message);
@@ -166,219 +220,174 @@ function NoCompanion() {
   };
 
   return (
-    <>
-      <Intro />
-      <Card style={{ gap: 10 }}>
-        <Text variant="heading">رمز دعوتك</Text>
-        <Text variant="small" color={th.textSoft}>
-          أعطه لرفيقك ليدخله عنده. يتجدّد الرمز بعد كل ارتباط.
+    <Card style={{ gap: 10 }}>
+      <Text variant="heading">رمز الدعوة</Text>
+      <View style={{ backgroundColor: th.primarySoft, borderRadius: 14, paddingVertical: 12, alignItems: 'center' }}>
+        <Text variant="display" color={th.primary} selectable style={{ letterSpacing: 6, textAlign: 'center', writingDirection: 'ltr' }} accessibilityLabel={`رمز الرفقة ${code.split('').join(' ')}`}>
+          {code}
         </Text>
-        <View style={{ backgroundColor: th.primarySoft, borderRadius: 14, paddingVertical: 14, alignItems: 'center' }}>
-          <Text variant="display" color={th.primary} selectable style={{ letterSpacing: 6, textAlign: 'center', writingDirection: 'ltr' }} accessibilityLabel={`رمز الدعوة ${mine.split('').join(' ')}`}>
-            {mine}
-          </Text>
-        </View>
-        <Button title={copied ? 'تم النسخ' : Platform.OS === 'web' ? 'نسخ دعوة' : 'مشاركة الرمز'} icon={copied ? 'check' : 'share-variant'} kind="soft" onPress={share} />
-      </Card>
-
-      <Card style={{ gap: 10 }}>
-        <Text variant="heading">عندي رمز رفيقي</Text>
-        <LatinInput
-          value={code}
-          onChangeText={(v) => setCode(v.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8))}
-          placeholder="ABCD2345"
-          maxLength={8}
-          style={{ letterSpacing: 4, textAlign: 'center', fontSize: 20 }}
-          onSubmitEditing={() => code.length >= 6 && pair(code)}
-          accessibilityLabel="رمز الرفيق"
-        />
-        <Button title="اربطني به" icon="link-variant" disabled={busy || code.length < 6} onPress={async () => (await pair(code)) && setCode('')} />
-        {error ? (
-          <Text variant="small" color={th.danger}>
-            {error}
-          </Text>
+      </View>
+      <View style={{ flexDirection: ROW, gap: 10 }}>
+        <Button title={copied ? 'تم النسخ' : Platform.OS === 'web' ? 'نسخ دعوة' : 'مشاركة الرمز'} icon={copied ? 'check' : 'share-variant'} kind="soft" style={{ flex: 1 }} onPress={share} />
+        {canRegen ? (
+          <Button
+            title="رمز جديد"
+            icon="refresh"
+            kind="soft"
+            style={{ flex: 1 }}
+            disabled={busy}
+            onPress={() => confirmAction('رمز دعوة جديد', 'يبطل الرمز القديم ولا ينضم به أحد بعد الآن. الأعضاء الحاليون لا يتأثرون.', 'تجديد', regenInvite)}
+          />
         ) : null}
-      </Card>
-    </>
+      </View>
+    </Card>
   );
 }
 
-function HeatRow({ summary, today }) {
-  const th = useTheme();
-  return (
-    <View style={{ flexDirection: ROW, gap: 5 }}>
-      {summary.perDay.map((d) => {
-        const idx = d.future ? 0 : heatIndex(d.pct);
-        const isToday = d.key === today;
-        return (
-          <View key={d.key} style={{ flex: 1, alignItems: 'center', gap: 3 }}>
-            <View
-              style={{
-                width: '100%',
-                height: 40,
-                borderRadius: 10,
-                backgroundColor: th.heat[idx],
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderWidth: isToday ? 2 : 0,
-                borderColor: th.accent,
-                opacity: d.future ? 0.45 : 1,
-              }}
-              accessibilityLabel={`${DAY_SHORT[dow(d.key)]} ${d.future ? 'لم يأتِ بعد' : pctText(d.pct)}`}
-            >
-              <Text variant="tiny" color={idx >= 3 ? th.onPrimary : th.text} style={{ textAlign: 'center' }}>
-                {d.future ? '' : d.pct == null ? '—' : arNum(Math.round(d.pct * 100))}
-              </Text>
-            </View>
-            <Text variant="tiny" color={th.textSoft} style={{ textAlign: 'center' }}>
-              {DAY_SHORT[dow(d.key)]}
-            </Text>
-          </View>
-        );
-      })}
-    </View>
-  );
-}
-
-function Stat({ icon, value, label, color }) {
-  const th = useTheme();
-  return (
-    <View style={{ flex: 1, alignItems: 'center', gap: 2, backgroundColor: th.surfaceAlt, borderRadius: 14, paddingVertical: 12, paddingHorizontal: 6 }}>
-      <Icon name={icon} size={20} color={color || th.accent} />
-      <Text variant="title" style={{ textAlign: 'center' }}>
-        {value}
-      </Text>
-      <Text variant="tiny" color={th.textSoft} style={{ textAlign: 'center' }}>
-        {label}
-      </Text>
-    </View>
-  );
-}
-
-function Dashboard({ today }) {
+function GroupView({ today }) {
   const th = useTheme();
   const tasks = useStore((s) => s.tasks);
   const log = useStore((s) => s.log);
-  const myName = useStore((s) => s.profile.name) || 'أنت';
-  const companion = useCloud((s) => s.companion);
-  const theirs = useCloud((s) => s.theirs);
-  const refreshedAt = useCloud((s) => s.refreshedAt);
+  const msgSeenAt = useStore((s) => s.group.msgSeenAt);
+  const markMessagesSeen = useStore((s) => s.markMessagesSeen);
+  const group = useCloud((s) => s.group);
+  const members = useCloud((s) => s.members);
+  const messages = useCloud((s) => s.messages);
+  const profile = useCloud((s) => s.profile);
   const busy = useCloud((s) => s.busy);
-  const unpair = useCloud((s) => s.unpair);
-  const refreshCompanion = useCloud((s) => s.refreshCompanion);
+  const error = useCloud((s) => s.error);
+  const refreshGroup = useCloud((s) => s.refreshGroup);
+  const refreshedAt = useCloud((s) => s.refreshedAt);
+  const { leaveGroup, deleteGroup, renameGroup } = useCloud.getState();
+  const suggestions = useCloud((s) => s.suggestions);
+  const votes = useCloud((s) => s.votes);
+  const [section, setSection] = useState('members');
+  const [renaming, setRenaming] = useState(false);
+  const [newName, setNewName] = useState('');
 
-  // نسبي أحسبها محليًا فتظهر فورًا دون انتظار الرفع
+  const myId = profile.id;
+  const me = members.find((m) => m.id === myId);
+  const myRole = me ? me.role : 'member';
+  const viewer = useMemo(() => ({ id: myId, role: myRole }), [myId, myRole]);
   const mine = useMemo(() => summarizeCompanion(buildDailyRows(tasks, log, today), today), [tasks, log, today]);
-  const name = companion.name || 'رفيقك';
 
-  if (!theirs) return <ActivityIndicator color={th.primary} style={{ marginTop: 40 }} />;
-
-  const lastSeen = ago(theirs.lastUpdate);
-  const maxWeek = Math.max(0.01, ...mine.weeks.map((w) => w.pct || 0), ...theirs.weeks.map((w) => w.pct || 0));
+  // الرسائل تُعلَّم مقروءة حين يفتح المستخدم قسمها فقط. وتبقى علامة «جديدة» ظاهرة طوال بقائه فيه
+  const seenAtVisit = useRef(msgSeenAt);
+  useEffect(() => {
+    if (section !== 'messages') return undefined;
+    const latest = messages.reduce((a, m) => (m.createdAt > a ? m.createdAt : a), '');
+    if (!latest || (msgSeenAt && latest <= msgSeenAt)) return undefined;
+    const t = setTimeout(() => markMessagesSeen(latest), 2500);
+    return () => clearTimeout(t);
+  }, [section, messages, msgSeenAt, markMessagesSeen]);
+  const pick = (v) => {
+    if (section === 'messages' && v !== 'messages') seenAtVisit.current = useStore.getState().group.msgSeenAt;
+    setSection(v);
+  };
+  const parts = pendingParts({ suggestions, votes, messages, myId, msgSeenAt });
+  const badge = (n) => (n > 0 ? arNum(n) : null);
 
   return (
     <>
-      <Card style={{ gap: 6 }}>
+      <Card style={{ gap: 6, backgroundColor: th.primarySoft, borderColor: th.primarySoft }}>
         <View style={{ flexDirection: ROW, alignItems: 'center', gap: 10 }}>
-          <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: th.primarySoft, alignItems: 'center', justifyContent: 'center' }}>
-            <Icon name="account-heart" size={24} color={th.primary} />
+          <View style={{ width: 46, height: 46, borderRadius: 23, backgroundColor: th.surface, alignItems: 'center', justifyContent: 'center' }}>
+            <Icon name="account-group" size={26} color={th.primary} />
           </View>
           <View style={{ flex: 1, alignItems: START }}>
-            <Text variant="heading">{name}</Text>
-            <Text variant="tiny" color={th.textSoft}>
-              {theirs.hasData ? `آخر تحديث منه: ${lastSeen || '—'}` : 'لم يبدأ التسجيل بعد'}
+            <Text variant="title">{group.name}</Text>
+            <Text variant="small" color={th.textSoft}>
+              {arNum(members.length)} من {arNum(MAX_MEMBERS)} عضوًا، دورك: {ROLE_LABEL[myRole]}
             </Text>
           </View>
         </View>
       </Card>
 
-      <Card style={{ gap: 12 }}>
-        <Text variant="heading">هذا الأسبوع</Text>
-        {[{ n: myName, s: mine, c: th.primary }, { n: name, s: theirs, c: th.accent }].map((r) => (
-          <View key={r.n + r.c} style={{ gap: 4 }}>
-            <View style={{ flexDirection: ROW, alignItems: 'center' }}>
-              <Text variant="body" style={{ flex: 1 }}>
-                {r.n}
-              </Text>
-              <Text variant="heading" color={r.c}>
-                {pctText(r.s.weekPct)}
-              </Text>
-            </View>
-            <Bar pct={r.s.weekPct || 0} height={12} color={r.c} />
-          </View>
-        ))}
-      </Card>
+      <Segmented
+        value={section}
+        onChange={pick}
+        options={[
+          { value: 'members', label: 'الأعضاء', icon: 'account-group-outline' },
+          { value: 'suggestions', label: 'الاقتراحات', icon: 'playlist-plus', badge: badge(parts.open) },
+          { value: 'messages', label: 'الرسائل', icon: 'message-text-outline', badge: badge(parts.unread) },
+        ]}
+      />
 
-      <Card style={{ gap: 12 }}>
-        <Text variant="heading">اليوم</Text>
-        <View style={{ flexDirection: ROW, gap: 10 }}>
-          <Stat icon="account-outline" value={pctText(mine.todayPct)} label={myName} color={th.primary} />
-          <Stat icon="account-heart-outline" value={pctText(theirs.todayPct)} label={name} />
-        </View>
-      </Card>
+      {section === 'suggestions' ? <SuggestionsCard myId={myId} myRole={myRole} /> : null}
+      {section === 'messages' ? <MessagesCard myId={myId} myRole={myRole} seenAt={seenAtVisit.current} /> : null}
+      {section === 'members' ? (
+        <>
+          <MembersCard today={today} viewer={viewer} mineSummary={mine} />
+          <InviteCard group={group} canRegen={myRole === 'owner'} />
+        </>
+      ) : null}
 
-      <Card style={{ gap: 12 }}>
-        <Text variant="heading">أيام {name} هذا الأسبوع</Text>
-        <HeatRow summary={theirs} today={today} />
-        <View style={{ flexDirection: ROW, gap: 10 }}>
-          <Stat icon="fire" value={`${arNum(theirs.streak)} ${theirs.streak === 1 ? 'يوم' : theirs.streak >= 3 && theirs.streak <= 10 ? 'أيام' : 'يومًا'}`} label="أيام متتالية" />
-          <Stat
-            icon="star-outline"
-            value={theirs.bestDay ? pctText(theirs.bestDay.pct) : '—'}
-            label={theirs.bestDay ? `أفضل يوم، ${arNum(formatShort(theirs.bestDay.key))}` : 'أفضل يوم'}
-          />
-        </View>
-        <Text variant="tiny" color={th.textFaint}>
-          الأيام المتتالية: كل يوم بلغ ٥٠٪ فأكثر.
+      {error ? (
+        <Text variant="small" color={th.danger}>
+          {error}
         </Text>
-      </Card>
+      ) : null}
 
-      <Card style={{ gap: 10 }}>
-        <Text variant="heading">آخر ستة أسابيع</Text>
-        <View style={{ flexDirection: ROW, alignItems: 'flex-end', gap: 8, height: 110 }}>
-          {mine.weeks.map((w, i) => {
-            const tw = theirs.weeks[i];
-            return (
-              <View key={w.start} style={{ flex: 1, alignItems: 'center', gap: 4 }}>
-                <View style={{ flexDirection: ROW, alignItems: 'flex-end', gap: 3, height: 90 }}>
-                  <View style={{ width: 11, height: Math.max(3, 90 * ((w.pct || 0) / maxWeek)), borderRadius: 4, backgroundColor: th.primary }} />
-                  <View style={{ width: 11, height: Math.max(3, 90 * ((tw?.pct || 0) / maxWeek)), borderRadius: 4, backgroundColor: th.accent }} />
-                </View>
-                <Text variant="tiny" color={th.textFaint} style={{ textAlign: 'center' }}>
-                  {arNum(formatShort(w.start))}
-                </Text>
-              </View>
-            );
-          })}
-        </View>
-        <View style={{ flexDirection: ROW, gap: 14 }}>
-          {[{ c: th.primary, n: myName }, { c: th.accent, n: name }].map((l) => (
-            <View key={l.n} style={{ flexDirection: ROW, alignItems: 'center', gap: 6 }}>
-              <View style={{ width: 10, height: 10, borderRadius: 3, backgroundColor: l.c }} />
-              <Text variant="tiny" color={th.textSoft}>
-                {l.n}
-              </Text>
-            </View>
-          ))}
-        </View>
-      </Card>
-
+      {section === 'members' ? (
+        <>
       <View style={{ flexDirection: ROW, gap: 10 }}>
-        <Button title="تحديث" icon="refresh" kind="soft" style={{ flex: 1 }} disabled={busy} onPress={refreshCompanion} />
-        <Button
-          title="فكّ الارتباط"
-          icon="link-variant-off"
-          kind="soft"
-          style={{ flex: 1 }}
-          disabled={busy}
-          onPress={() => confirmAction('فكّ الارتباط', `ينقطع اطلاعكما على نسب بعضكما، ويمكنكما الارتباط بغيركما لاحقًا.`, 'فكّ الارتباط', unpair, true)}
-        />
+        <Button title="تحديث" icon="refresh" kind="soft" style={{ flex: 1 }} disabled={busy} onPress={refreshGroup} />
+        {myRole === 'owner' ? (
+          <Button
+            title="تغيير الاسم"
+            icon="pencil-outline"
+            kind="soft"
+            style={{ flex: 1 }}
+            disabled={busy}
+            onPress={() => {
+              setNewName(group.name);
+              setRenaming(true);
+            }}
+          />
+        ) : null}
       </View>
+      {myRole === 'owner' ? (
+        <Button
+          title="حذف الرفقة"
+          icon="delete-outline"
+          kind="soft"
+          disabled={busy}
+          onPress={() => confirmAction('حذف الرفقة', 'تُحذف الرفقة وكل اقتراحاتها ورسائلها، ويخرج الجميع منها. لا تُحذف بيانات أحد الشخصية.', 'حذف', deleteGroup, true)}
+        />
+      ) : (
+        <Button
+          title="الخروج من الرفقة"
+          icon="exit-run"
+          kind="soft"
+          disabled={busy}
+          onPress={() => confirmAction('الخروج من الرفقة', 'لا ترى نسب الأعضاء ولا يرون نسبك. وما فُعّل لك من عباداتها يبقى عندك مهمة خاصة.', 'خروج', leaveGroup, true)}
+        />
+      )}
+        </>
+      ) : null}
       {refreshedAt ? (
         <Text variant="tiny" color={th.textFaint} style={{ textAlign: 'center' }}>
           حُدّثت الشاشة {ago(refreshedAt)}
         </Text>
       ) : null}
+
+      <Sheet visible={renaming} onClose={() => setRenaming(false)} title="اسم الرفقة">
+        <TextInput
+          value={newName}
+          onChangeText={setNewName}
+          maxLength={40}
+          accessibilityLabel="اسم الرفقة"
+          style={[textRTL, { fontFamily: FONT.regular, fontSize: 16, color: th.text, backgroundColor: th.surface, borderWidth: 1, borderColor: th.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 }]}
+        />
+        <Button
+          title="حفظ"
+          icon="check"
+          disabled={busy || !newName.trim()}
+          onPress={async () => {
+            if (await renameGroup(newName.trim())) setRenaming(false);
+          }}
+        />
+      </Sheet>
     </>
   );
 }
