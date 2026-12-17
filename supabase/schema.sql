@@ -93,6 +93,46 @@ create table if not exists public.messages (
 );
 create index if not exists messages_group_idx on public.messages(group_id, created_at desc);
 
+-- ترحيل بيانات إصدار companion_groups السابق إلى الجداول الحالية دون إسقاط الجداول القديمة.
+-- يتكرر بأمان: يحافظ على المعرّفات والرسائل والتصويتات، ويُنفّذ قبل تحويل الروابط الثنائية القديمة.
+do $$
+begin
+  if to_regclass('public.companion_groups') is null then return; end if;
+  execute $copy$
+    insert into public.groups (id, name, invite_code, owner_id, created_at)
+    select id, name, invite_code, created_by, created_at
+      from public.companion_groups
+    on conflict (id) do nothing;
+
+    insert into public.group_members (user_id, group_id, role, joined_at)
+    select m.user_id, m.group_id,
+           case when m.user_id = g.created_by then 'owner' else 'member' end,
+           m.joined_at
+      from public.companion_group_members m
+      join public.companion_groups g on g.id = m.group_id
+    on conflict (user_id) do nothing;
+
+    insert into public.suggestions
+      (id, group_id, proposer_id, title, weight, section, days, task_ref, status, created_at, resolved_at)
+    select p.id, p.group_id, p.proposed_by, p.title, 1, 'adhkar', array[0,1,2,3,4,5,6], null,
+           case when p.status = 'pending' then 'open' else p.status end,
+           p.created_at, p.decided_at
+      from public.companion_group_practices p
+    on conflict (id) do nothing;
+
+    insert into public.suggestion_votes (suggestion_id, user_id, yes, voted_at)
+    select v.practice_id, v.user_id, v.approved, v.updated_at
+      from public.companion_practice_votes v
+    on conflict (suggestion_id, user_id) do nothing;
+
+    insert into public.messages (id, group_id, sender_id, to_user, body, created_at)
+    select c.id, c.group_id, c.from_user, c.to_user, c.message, c.created_at
+      from public.companion_group_cheers c
+    on conflict (id) do nothing;
+  $copy$;
+end;
+$$;
+
 -- ───────────── دوال مساعدة ─────────────
 
 create or replace function public.group_max_members()
@@ -235,6 +275,16 @@ begin
   elsif r > 0 then
     update public.suggestions set status = 'rejected', resolved_at = now() where id = p_id;
   end if;
+end;
+$$;
+
+-- أعِد تقييم الاقتراحات المفتوحة بعد نقل العضويات والتصويتات القديمة.
+do $$
+declare sid uuid;
+begin
+  for sid in select id from public.suggestions where status = 'open' loop
+    perform public._resolve_suggestion(sid);
+  end loop;
 end;
 $$;
 
@@ -569,6 +619,7 @@ alter table public.suggestion_votes enable row level security;
 alter table public.messages         enable row level security;
 
 -- profiles: أرى ملفي وملفات أعضاء رفقتي فقط. لا إدراج ولا حذف من العميل
+drop policy if exists profiles_select on public.profiles;
 create policy profiles_select on public.profiles
   for select to authenticated
   using (public.in_my_group(id));
@@ -587,6 +638,7 @@ create policy backups_own on public.backups
   with check (user_id = auth.uid());
 
 -- daily_scores: أقرأ نسبي ونسب رفقتي، وأكتب نسبي فقط
+drop policy if exists scores_select on public.daily_scores;
 create policy scores_select on public.daily_scores
   for select to authenticated
   using (public.in_my_group(user_id));

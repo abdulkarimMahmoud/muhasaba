@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { buildDailyRows, summarizeCompanion, planSignIn, hashString, hasProgress } from '../src/cloud/sync.js';
 import { createDemoApi } from '../src/cloud/demoApi.js';
 import { errorCode, arabicError } from '../src/cloud/errors.js';
-import { parseAuthUrl } from '../src/cloud/api.js';
+import { parseAuthUrl, parseInviteUrl } from '../src/cloud/api.js';
 import { addDays } from '../src/lib/dates.js';
 
 const TODAY = '2026-12-05'; // السبت
@@ -109,6 +109,13 @@ test('demoApi: لا تعتمد العبادة إلا بإجماع الأعضاء
   updated = await api.fetchGroupState();
   assert.equal(updated.suggestions.find((x) => x.id === pending.id).status, 'approved');
   assert.equal(updated.votes.filter((v) => v.suggestionId === pending.id && v.yes).length, 2);
+});
+
+test('parseInviteUrl: يقرأ روابط الدعوة ويرفض الروابط غير الصالحة', () => {
+  assert.equal(parseInviteUrl('muhasaba://join?code=abcd2345'), 'ABCD2345');
+  assert.equal(parseInviteUrl('muhasaba://join?code=ABC234'), 'ABC234');
+  assert.equal(parseInviteUrl('https://example.com/join?code=ABCD2345'), null);
+  assert.equal(parseInviteUrl('muhasaba://join?code=bad!'), null);
 });
 
 test('parseAuthUrl: يفهم روابط الدخول العميقة', () => {
